@@ -1,0 +1,166 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Write app source
+        run: |
+          cat > AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="g.l">
+           <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+           <queries><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent></queries>
+           <application android:label="Glass Home">
+            <activity android:name=".Home" android:exported="true" android:launchMode="singleTask" android:theme="@android:style/Theme.DeviceDefault.Wallpaper.NoTitleBar">
+             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.HOME"/><category android:name="android.intent.category.DEFAULT"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+            </activity>
+            <service android:name=".Notes" android:exported="true" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+             <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
+            </service>
+           </application>
+          </manifest>
+          EOF
+          cat > Home.java <<'EOF'
+          package g.l;
+          import android.app.*;
+          import android.content.*;
+          import android.content.pm.*;
+          import android.graphics.drawable.*;
+          import android.net.Uri;
+          import android.os.*;
+          import android.provider.Settings;
+          import android.view.*;
+          import android.widget.*;
+          import java.util.*;
+          public class Home extends Activity {
+            PackageManager pm; SharedPreferences sp; int cell;
+            static GradientDrawable glass(float r){
+              GradientDrawable d=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0x66FFFFFF,0x18FFFFFF,0x35FFFFFF});
+              d.setCornerRadius(r); d.setStroke(2,0x88FFFFFF); return d;
+            }
+            protected void onResume(){ super.onResume(); draw(); }
+            TextView text(CharSequence s){
+              TextView t=new TextView(this); t.setText(s); t.setTextColor(-1); t.setGravity(Gravity.CENTER);
+              t.setShadowLayer(6,0,2,0xFF000000); return t;
+            }
+            void draw(){
+              pm=getPackageManager(); sp=getPreferences(0);
+              cell=getResources().getDisplayMetrics().widthPixels/4;
+              LinearLayout root=new LinearLayout(this); root.setOrientation(1); root.setFitsSystemWindows(true);
+              LinearLayout top=new LinearLayout(this); top.setGravity(Gravity.CENTER);
+              top.addView(pill("Glass notifications",v->setup()));
+              top.addView(pill("Set as home",v->startActivity(new Intent(Settings.ACTION_HOME_SETTINGS))));
+              GridLayout grid=new GridLayout(this); grid.setColumnCount(4);
+              LinearLayout dock=new LinearLayout(this); dock.setBackground(glass(90)); dock.setGravity(Gravity.CENTER);
+              dock.setMinimumHeight(cell*9/10);
+              Set<String> pins=sp.getStringSet("p",new HashSet<>());
+              List<ResolveInfo> apps=pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0);
+              apps.sort(new ResolveInfo.DisplayNameComparator(pm));
+              for(ResolveInfo a:apps){
+                grid.addView(icon(a,true));
+                if(pins.contains(a.activityInfo.packageName)&&dock.getChildCount()<4) dock.addView(icon(a,false));
+              }
+              if(dock.getChildCount()==0) dock.addView(text("Long-press an app to pin it here"));
+              ScrollView scroll=new ScrollView(this); scroll.addView(grid);
+              LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2); lp.setMargins(24,12,24,24);
+              root.addView(top); root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1)); root.addView(dock,lp);
+              setContentView(root);
+            }
+            View pill(String s,View.OnClickListener l){
+              TextView t=text(s); t.setBackground(glass(60)); t.setPadding(40,24,40,24); t.setOnClickListener(l);
+              LinearLayout wrap=new LinearLayout(this); wrap.setPadding(12,12,12,12); wrap.addView(t); return wrap;
+            }
+            View icon(ResolveInfo a,boolean label){
+              int size=cell*6/10;
+              ImageView i=new ImageView(this);
+              Drawable d=a.loadIcon(pm);
+              Drawable m=d instanceof AdaptiveIconDrawable?((AdaptiveIconDrawable)d).getMonochrome():null;
+              if(m!=null){ m=m.mutate(); m.setTint(-1); i.setImageDrawable(m); i.setScaleX(1.5f); i.setScaleY(1.5f); }
+              else { i.setImageDrawable(d); i.setAlpha(.65f); i.setPadding(size/8,size/8,size/8,size/8); }
+              FrameLayout tile=new FrameLayout(this); tile.setBackground(glass(size*.3f)); tile.setClipToOutline(true); tile.addView(i,size,size);
+              LinearLayout box=new LinearLayout(this); box.setOrientation(1); box.setGravity(Gravity.CENTER); box.setPadding(0,18,0,18);
+              box.addView(tile,size,size);
+              if(label){ TextView t=text(a.loadLabel(pm)); t.setMaxLines(1); t.setTextSize(12); box.addView(t,cell-16,-2); }
+              box.setLayoutParams(new ViewGroup.LayoutParams(label?cell:cell*9/10,-2));
+              String p=a.activityInfo.packageName;
+              box.setOnClickListener(v->startActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClassName(p,a.activityInfo.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)));
+              box.setOnLongClickListener(v->{
+                Set<String> s=new HashSet<>(sp.getStringSet("p",new HashSet<>()));
+                if(!s.remove(p)&&s.size()<4) s.add(p);
+                sp.edit().putStringSet("p",s).apply(); draw(); return true;
+              });
+              return box;
+            }
+            void setup(){
+              if(!Settings.canDrawOverlays(this)) startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:"+getPackageName())));
+              else startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+            }
+          }
+          EOF
+          cat > Notes.java <<'EOF'
+          package g.l;
+          import android.app.*;
+          import android.content.*;
+          import android.graphics.drawable.GradientDrawable;
+          import android.hardware.display.DisplayManager;
+          import android.os.*;
+          import android.provider.Settings;
+          import android.service.notification.*;
+          import android.view.*;
+          import android.widget.TextView;
+          public class Notes extends NotificationListenerService {
+            Dialog d;
+            final Handler h=new Handler(Looper.getMainLooper());
+            final Runnable hide=()->{ if(d!=null) d.dismiss(); d=null; };
+            public void onNotificationPosted(StatusBarNotification s){
+              Notification n=s.getNotification();
+              if(s.isOngoing()||(n.flags&Notification.FLAG_GROUP_SUMMARY)!=0||s.getPackageName().equals(getPackageName())||!Settings.canDrawOverlays(this)) return;
+              CharSequence t=n.extras.getCharSequence(Notification.EXTRA_TITLE), x=n.extras.getCharSequence(Notification.EXTRA_TEXT);
+              if(t==null&&x==null) return;
+              h.removeCallbacks(hide); hide.run();
+              int type=WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
+              Context c=createDisplayContext(getSystemService(DisplayManager.class).getDisplay(0)).createWindowContext(type,null);
+              d=new Dialog(c,android.R.style.Theme_DeviceDefault_Dialog);
+              d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+              TextView v=new TextView(c);
+              v.setText((t==null?"":t)+"\n"+(x==null?"":x));
+              v.setMaxLines(4); v.setTextColor(-1); v.setTextSize(16); v.setPadding(48,36,48,36);
+              v.setOnClickListener(z->{
+                try{
+                  if(n.contentIntent!=null){
+                    ActivityOptions o=ActivityOptions.makeBasic();
+                    o.setPendingIntentBackgroundActivityStartMode(ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
+                    n.contentIntent.send(this,0,null,null,null,null,o.toBundle());
+                  }
+                }catch(PendingIntent.CanceledException e){}
+                hide.run();
+              });
+              d.setContentView(v);
+              Window w=d.getWindow();
+              w.setType(type);
+              w.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL);
+              w.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+              w.setGravity(Gravity.TOP);
+              GradientDrawable g=Home.glass(64); g.setColors(new int[]{0x99505062,0x77202030});
+              w.setBackgroundDrawable(g); w.setBackgroundBlurRadius(90);
+              d.show(); w.setLayout(-1,-2);
+              h.postDelayed(hide,5000);
+            }
+          }
+          EOF
+      - name: Build APK
+        run: |
+          BT=$ANDROID_HOME/build-tools/35.0.0
+          JAR=$ANDROID_HOME/platforms/android-35/android.jar
+          mkdir obj dex
+          $BT/aapt2 link -o base.apk -I $JAR --manifest AndroidManifest.xml --min-sdk-version 34 --target-sdk-version 35
+          javac --release 17 -classpath $JAR -d obj *.java
+          $BT/d8 --min-api 34 --lib $JAR --output dex $(find obj -name '*.class')
+          (cd dex && zip -q ../base.apk classes.dex)
+          $BT/zipalign -f 4 base.apk aligned.apk
+          keytool -genkeypair -keystore k.jks -storepass android -keypass android -alias a -keyalg RSA -validity 10000 -dname CN=Glass
+          $BT/apksigner sign --ks k.jks --ks-pass pass:android --out GlassHome.apk aligned.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GlassHome
+          path: GlassHome.apk
